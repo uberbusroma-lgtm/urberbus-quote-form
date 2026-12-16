@@ -334,6 +334,122 @@ function buildNormalizedPhone(
   return rawPhone.trim();
 }
 
+// Basic consent mode, scoped to this form. No form values enter the tag.
+function createQuoteMeasurement(source: RequestSource) {
+  const adsId = "AW-826388792";
+  const destination = "AW-826388792/e61fCPyO76YcELjihooD";
+  let allowed = false;
+  let revision = 0;
+  let loading = false;
+  let ready = false;
+  let pending: string | null = null;
+  let reported = false;
+
+  function inScope() {
+    return source === "website_urberbusroma" &&
+      typeof window !== "undefined" &&
+      window.location.origin === "https://urberbus-quote-form.vercel.app" &&
+      /^\/quote\/?$/.test(window.location.pathname);
+  }
+
+  function gtag(...args: unknown[]) {
+    const host = window as Window & { dataLayer?: unknown[] };
+    const layer = (host.dataLayer ??= []);
+    // gtag.js expects the arguments object, not a regular array.
+    if (args.length) layer.push(arguments);
+  }
+
+  function consent(granted: boolean) {
+    return {
+      ad_storage: granted ? "granted" : "denied",
+      ad_user_data: granted ? "granted" : "denied",
+      ad_personalization: "denied",
+      analytics_storage: "denied",
+    };
+  }
+
+  function flush() {
+    if (!ready || !allowed || !pending || reported || !inScope()) return;
+    reported = true;
+    gtag("event", "conversion", {
+      send_to: destination,
+      transaction_id: pending,
+    });
+    pending = null;
+  }
+
+  function configure() {
+    if (!allowed || !inScope()) return;
+    gtag("consent", "update", consent(true));
+    gtag("config", adsId, {
+      send_page_view: false,
+      allow_enhanced_conversions: false,
+      allow_ad_personalization_signals: false,
+      page_location: window.location.origin + "/quote",
+      page_referrer: "",
+    });
+    flush();
+  }
+
+  function choose(granted: boolean) {
+    if (allowed === granted) return;
+    revision++;
+    allowed = granted && inScope();
+    try {
+      if (!allowed) {
+        pending = null;
+        if (ready || loading) gtag("consent", "update", consent(false));
+        return;
+      }
+      if (ready) return configure();
+      if (loading) return;
+      gtag("consent", "default", consent(false));
+      gtag("set", "ads_data_redaction", true);
+      gtag("set", "allow_enhanced_conversions", false);
+      gtag("set", "linker", { accept_incoming: true });
+      gtag("js", new Date());
+
+      const script = document.createElement("script");
+      script.async = true;
+      script.referrerPolicy = "origin";
+      script.src = "https://www.googletagmanager.com/gtag/js?id=" + adsId;
+      script.onload = () => {
+        loading = false;
+        ready = true;
+        try {
+          configure();
+        } catch {
+          pending = null;
+        }
+      };
+      script.onerror = () => {
+        loading = false;
+        pending = null;
+      };
+      loading = true;
+      document.head.appendChild(script);
+    } catch {
+      loading = false;
+      pending = null;
+    }
+  }
+
+  return {
+    choose,
+    consentAtSubmit: () => allowed ? revision : null,
+    accepted(consentRevision: number | null) {
+      if (!allowed || consentRevision !== revision || reported || pending || !inScope()) return;
+      try {
+        // This random ID is independent of the customer and the booking code.
+        pending = window.crypto.randomUUID();
+        flush();
+      } catch {
+        pending = null;
+      }
+    },
+  };
+}
+
 export default function QuoteRequestForm({
   source,
   initialLocale,
@@ -356,6 +472,15 @@ export default function QuoteRequestForm({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedCode, setSubmittedCode] = useState<string | null>(null);
   const [googleReady, setGoogleReady] = useState(false);
+  const submitLock = useRef(false);
+  const [measurement] = useState(() => createQuoteMeasurement(source));
+  const [measurementChoice, setMeasurementChoice] = useState<boolean | null>(null);
+  useEffect(() => () => measurement.choose(false), [measurement]);
+
+  function chooseMeasurement(choice: boolean | null) {
+    measurement.choose(choice === true);
+    setMeasurementChoice(choice);
+  }
 
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
   const itiRef = useRef<Iti | null>(null);
@@ -679,7 +804,10 @@ export default function QuoteRequestForm({
   }
 
   async function handleSubmit() {
-    if (step !== 5) return;
+    if (step !== 5 || submitLock.current || submittedCode) return;
+    submitLock.current = true;
+    let accepted = false;
+    const consentRevision = measurement.consentAtSubmit();
 
     setIsSubmitting(true);
 
@@ -724,7 +852,9 @@ export default function QuoteRequestForm({
         throw new Error(data?.message || "Request failed");
       }
 
+      accepted = true;
       setSubmittedCode(data?.request_code || requestCode);
+      measurement.accepted(consentRevision);
       setFormData(initialData);
       setStep(1);
       setErrors({});
@@ -739,6 +869,7 @@ export default function QuoteRequestForm({
       console.error(error);
       alert(t.submitError);
     } finally {
+      if (!accepted) submitLock.current = false;
       setIsSubmitting(false);
     }
   }
@@ -805,6 +936,47 @@ export default function QuoteRequestForm({
                 {t.successText}
               </p>
             </div>
+          )}
+
+          {source === "website_urberbusroma" && (!submittedCode || measurementChoice === true) && (
+            <section aria-label={locale === "it" ? "Misurazione facoltativa" : "Optional measurement"}
+              className="border-b border-slate-200 bg-slate-50 px-5 py-3 text-sm leading-5 text-slate-700 sm:px-8">
+              {measurementChoice === null ? (
+                <>
+                  <p>
+                    {locale === "it"
+                      ? "Consenti a Google Ads di usare cookie e identificatori pubblicitari per misurare gli annunci? Se accetti, comunichiamo l’invio riuscito e un ID casuale. I dati compilati restano esclusi. Puoi richiedere il preventivo anche senza accettare."
+                      : "Allow Google Ads to use cookies and advertising identifiers to measure ads? If you agree, we report a successful submission and a random ID. Form details are excluded. You can request a quote without agreeing."}{" "}
+                    <a href="https://policies.google.com/technologies/partner-sites"
+                      target="_blank" rel="noopener noreferrer" className="underline">
+                      {locale === "it" ? "Come Google usa i dati" : "How Google uses data"}
+                    </a>
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button type="button" className="rounded-lg border border-slate-400 bg-white px-4 py-2 font-medium" onClick={() => chooseMeasurement(false)}>
+                      {locale === "it" ? "Rifiuta" : "Decline"}
+                    </button>
+                    <button type="button" className="rounded-lg border border-slate-400 bg-white px-4 py-2 font-medium" onClick={() => chooseMeasurement(true)}>
+                      {locale === "it" ? "Consenti" : "Allow"}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span role="status">
+                    {locale === "it"
+                      ? (measurementChoice ? "Misurazione Google Ads consentita" : "Misurazione Google Ads disattivata")
+                      : (measurementChoice ? "Google Ads measurement allowed" : "Google Ads measurement off")}
+                  </span>
+                  <button type="button" className="font-medium underline"
+                    onClick={() => chooseMeasurement(measurementChoice ? false : null)}>
+                    {locale === "it"
+                      ? (measurementChoice ? "Revoca consenso" : "Rivedi scelta")
+                      : (measurementChoice ? "Withdraw consent" : "Review choice")}
+                  </button>
+                </div>
+              )}
+            </section>
           )}
 
           {submittedCode ? (
