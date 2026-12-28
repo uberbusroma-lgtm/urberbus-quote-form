@@ -838,6 +838,25 @@ export default function QuoteRequestForm({
         phone: normalizedPhone,
       };
 
+      // Keep the campaign on the internal request only after measurement consent.
+      if (consentRevision !== null) {
+        try {
+          const ref = new URL(document.referrer);
+          const query = new URLSearchParams(window.location.search);
+          const matches = (key: string, value: string) =>
+            query.getAll(key).length === 1 && query.get(key) === value;
+          if (
+            ["https://www.urberbusroma.it", "https://urberbusroma.it"].includes(ref.origin) &&
+            matches("utm_source", "google") && matches("utm_medium", "cpc") &&
+            matches("utm_campaign", "ubr_23842525669") &&
+            !/^\s*\[Ad attribution\]/im.test(payload.notes || "")
+          ) {
+            const marker = "[Ad attribution] utm_source=google; utm_medium=cpc; utm_campaign=ubr_23842525669";
+            payload.notes = payload.notes ? payload.notes + "\n" + marker : marker;
+          }
+        } catch { /* Missing referrer must never prevent a quote request. */ }
+      }
+
       const response = await fetch(`${API_BASE}/api/public/request`, {
         method: "POST",
         headers: {
